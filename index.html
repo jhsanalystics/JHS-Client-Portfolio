@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JHS Client Portfolio</title>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Public+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400;1,600&family=Lora:wght@600&family=Playfair+Display:wght@700&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+    <div class="container">
+        <div class="page-header">
+            <div class="eyebrow">
+                <img src="images/logo.png" alt="JHS Logo" class="nav-logo">
+            </div>
+            <h1 class="title">Featured Projects</h1>
+
+            <div class="filters-bar" id="filters-container">
+                <span class="fl">Sector:</span>
+                <button class="fb active" type="button" onclick="filter('All', this)">All</button>
+            </div>
+
+            <div class="portfolio-grid" id="portfolio-grid"></div>
+        </div>
+    </div>
+
+    <footer class="main-footer">
+        <p>&copy;JHS 2026. All rights reserved.</p>
+    </footer>
+
+    <script>
+        // ── THEME COLORS ──────────────────────────────────────────────
+        const THEME = '#D23450';
+        const THEME1 = '#F9FAFB';
+
+        // ── GOOGLE SHEET CONFIG ───────────────────────────────────────
+        const SHEET_ID = "1ySmhZWhdwbrq0TI10O3XAPM2sG6S0z44wMt3nHga7Uw";
+        const sheetUrl = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?format=csv`;
+        const PORTFOLIO_SHEET_LINK = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit?pli=1&gid=0#gid=0`;
+
+        let DATA = [];
+        let AF = 'All';
+
+        // ── SAFE HELPERS ──────────────────────────────────────────────
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
+
+        function sanitizeUrl(url) {
+            const trimmed = String(url ?? '').trim();
+            if (!trimmed) return '';
+            if (/^https?:\/\//i.test(trimmed)) return trimmed;
+            return '';
+        }
+
+        function parseCsvLine(line) {
+            const cols = [];
+            let current = '';
+            let inQuotes = false;
+
+            for (let i = 0; i < line.length; i++) {
+                const char = line[i];
+                if (char === '"') {
+                    if (inQuotes && line[i + 1] === '"') {
+                        current += '"';
+                        i++;
+                    } else {
+                        inQuotes = !inQuotes;
+                    }
+                } else if (char === ',' && !inQuotes) {
+                    cols.push(current.trim());
+                    current = '';
+                } else {
+                    current += char;
+                }
+            }
+            cols.push(current.trim());
+            return cols;
+        }
+
+        // ── DATA LOADER ───────────────────────────────────────────────
+        async function loadDataFromSheet() {
+            try {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+                const response = await fetch(sheetUrl, { signal: controller.signal });
+                clearTimeout(timeoutId);
+
+                if (!response.ok) throw new Error(`Sheet link failed (${response.status})`);
+
+                const csvData = await response.text();
+                if (!csvData || csvData.trim().length === 0) throw new Error("Sheet returned empty data");
+
+                const lines = csvData.split(/\r?\n/).filter(line => line.trim().length > 0);
+                if (lines.length < 2) throw new Error("No data rows found in sheet");
+
+                const headers = parseCsvLine(lines[0]).map(h => h.toLowerCase());
+                const colIdx = {
+                    industry: headers.findIndex(h => h === 'industry'),
+                    title: headers.findIndex(h => h === 'title'),
+                    description: headers.findIndex(h => h.startsWith('description')),
+                    dashboardUrl: headers.findIndex(h => h.includes('dashboard') || h === 'url'),
+                    imageUrl: headers.findIndex(h => h.includes('image'))
+                };
+
+                // Fallback to expected positional columns if headers differ
+                const iIndustry = colIdx.industry >= 0 ? colIdx.industry : 0;
+                const iTitle = colIdx.title >= 0 ? colIdx.title : 1;
+                const iDesc = colIdx.description >= 0 ? colIdx.description : 2;
+                const iDash = colIdx.dashboardUrl >= 0 ? colIdx.dashboardUrl : 3;
+                const iImg = colIdx.imageUrl >= 0 ? colIdx.imageUrl : 4;
+
+                DATA = lines.slice(1).map(line => {
+                    const cols = parseCsvLine(line);
+                    const title = (cols[iTitle] || '').trim();
+                    const industry = (cols[iIndustry] || '').trim();
+                    if (!title && !industry) return null;
+                    return {
+                        industry: industry || 'General',
+                        title: title,
+                        description: (cols[iDesc] || '').trim(),
+                        dashboardUrl: sanitizeUrl(cols[iDash] || ''),
+                        imageUrl: (cols[iImg] || '').trim()
+                    };
+                }).filter(p => p !== null && p.title !== '');
+
+                if (DATA.length === 0) throw new Error("No valid projects found in sheet");
+
+                refresh();
+            } catch (error) {
+                console.error("Error loading sheet:", error);
+                document.getElementById('portfolio-grid').innerHTML =
+                    `<div style="grid-column:1/-1;text-align:center;padding:100px;color:#999;">
+                        <strong>Could not load projects</strong><br>
+                        ${escapeHtml(error.message)}<br>
+                        <small>Check that the Google Sheet is publicly shared and accessible.</small>
+                    </div>`;
+            }
+        }
+
+        // ── FILTERS & FOLDER NAVIGATION ───────────────────────────────
+        function isGoogleSheet(industry) {
+            const val = String(industry ?? '').trim().toLowerCase();
+            return val === 'google sheet' || val === 'google sheets';
+        }
+
+        function isIconImage(url) {
+            return /(?:^|\/)excel\.png$/i.test(String(url ?? '').trim());
+        }
+
+        function getIndustries() {
+            return [...new Set(DATA.map(p => p.industry).filter(Boolean))];
+        }
+
+        function buildFilters() {
+            const bar = document.getElementById('filters-container');
+            if (!bar) return;
+            bar.innerHTML = '<span class="fl">Sector:</span><button class="fb active" type="button" onclick="filter(\'All\', this)">All</button>';
+
+            const sheetBtn = document.createElement('button');
+            sheetBtn.className = 'fb';
+            sheetBtn.type = 'button';
+            sheetBtn.textContent = 'Google Sheets';
+            sheetBtn.dataset.industry = '__GOOGLE_SHEET__';
+            sheetBtn.onclick = () => filter('__GOOGLE_SHEET__', sheetBtn);
+            bar.appendChild(sheetBtn);
+
+            getIndustries().forEach(ind => {
+                if (isGoogleSheet(ind)) return;
+                const b = document.createElement('button');
+                b.className = 'fb';
+                b.type = 'button';
+                b.textContent = ind;
+                b.dataset.industry = ind;
+                b.onclick = () => filter(ind, b);
+                bar.appendChild(b);
+            });
+        }
+
+        function filter(v, btn) {
+            AF = v;
+            document.querySelectorAll('.fb').forEach(b => b.classList.remove('active'));
+            if (btn) {
+                btn.classList.add('active');
+            } else {
+                document.querySelectorAll('.fb').forEach(b => {
+                    const target = b.dataset.industry || b.textContent.trim();
+                    if (target === v) b.classList.add('active');
+                });
+            }
+            applyCurrentView();
+        }
+
+        function openIndustryFolder(industry) {
+            filter(isGoogleSheet(industry) ? '__GOOGLE_SHEET__' : industry);
+        }
+
+        function closeIndustryFolder() {
+            filter('All');
+        }
+
+        function applyCurrentView() {
+            if (AF === 'All') {
+                renderIndustryFolders();
+            } else if (AF === '__GOOGLE_SHEET__') {
+                const sheetRows = DATA.filter(p => isGoogleSheet(p.industry));
+                if (sheetRows.length > 0) {
+                    renderFolderItems('Google sheet', sheetRows);
+                } else {
+                    const g = document.getElementById('portfolio-grid');
+                    g.innerHTML = renderDirectGoogleSheetCard();
+                }
+            } else {
+                const items = DATA.filter(p => p.industry === AF);
+                renderFolderItems(AF, items);
+            }
+        }
+
+        function renderDirectGoogleSheetCard() {
+            const safeLink = escapeHtml(PORTFOLIO_SHEET_LINK);
+            const desc = 'Client portfolio Google Sheet containing all industry projects, descriptions, and dashboard links.';
+            return `
+                <div class="portfolio-card google-sheets-folder" data-url="${safeLink}" onclick="window.open(this.dataset.url, '_blank', 'noopener,noreferrer')">
+                    <div class="card-header sheet-icon-header">
+                        <span class="industry-badge" style="background-color:${THEME1}; color:${THEME}; font-weight:700;">Google Sheets</span>
+                        <div class="image-container">
+                            <img src="images/excel.png" alt="Google Sheets"
+                                onerror="this.src='https://via.placeholder.com/400x200?text=Google+Sheets'">
+                        </div>
+                    </div>
+                    <div class="portfolio-info">
+                        <h3><a href="${safeLink}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Google Sheets</a></h3>
+                        <div class="desc-container" data-fulltext="${escapeHtml(desc)}">
+                            <p class="description">${escapeHtml(desc)}</p>
+                        </div>
+                        <div class="open-btn" style="background:${THEME}">Open Sheet ↗</div>
+                    </div>
+                </div>`;
+        }
+
+        // ── RENDER FUNCTIONS ──────────────────────────────────────────
+        function renderIndustryFolders() {
+            const g = document.getElementById('portfolio-grid');
+            const industries = getIndustries();
+
+            const sheetRows = DATA.filter(p => isGoogleSheet(p.industry));
+            let html = '';
+
+            if (sheetRows.length === 0) {
+                html += renderDirectGoogleSheetCard();
+            }
+
+            if (!industries.length && !html) {
+                g.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:100px;">No folders found.</div>';
+                return;
+            }
+
+            html += industries.map(ind => {
+                const items = DATA.filter(p => p.industry === ind);
+                const isSheetGroup = isGoogleSheet(ind);
+                const fallbackImg = isSheetGroup
+                    ? 'images/excel.png'
+                    : 'https://via.placeholder.com/400x200?text=Preview+Coming+Soon';
+                const previewImg = (items.find(i => i.imageUrl) || {}).imageUrl || fallbackImg;
+                const headerClass = isIconImage(previewImg) ? 'card-header sheet-icon-header' : 'card-header';
+                const titlesList = items.map(i => i.title).join(', ');
+                const countLabel = items.length === 1 ? '1 Project' : `${items.length} Projects`;
+
+                if (isSheetGroup) {
+                    const sheetDesc = `Collection of internal tracking and operational sheets (${items.length} total).`;
+                    return `
+                        <div class="portfolio-card google-sheets-folder" data-industry="${escapeHtml(ind)}" onclick="openIndustryFolder(this.dataset.industry)">
+                            <div class="${headerClass}">
+                                <span class="industry-badge" style="background-color:${THEME1}; color:${THEME}; font-weight:700;">Google Sheets</span>
+                                <div class="image-container">
+                                    <img src="${escapeHtml(previewImg)}" alt="Google Sheets Collection"
+                                        onerror="this.src='images/excel.png'">
+                                </div>
+                            </div>
+                            <div class="portfolio-info">
+                                <h3>Google Sheets</h3>
+                                <div class="desc-container" data-fulltext="${escapeHtml(titlesList)}">
+                                    <p class="description">${escapeHtml(sheetDesc)}</p>
+                                </div>
+                                <div class="open-btn" style="background:${THEME}">Open Collection (${items.length}) →</div>
+                            </div>
+                        </div>`;
+                }
+
+                return `
+                    <div class="portfolio-card industry-folder" data-industry="${escapeHtml(ind)}" onclick="openIndustryFolder(this.dataset.industry)">
+                        <div class="${headerClass}">
+                            <span class="industry-badge" style="background-color:${THEME1}; color:${THEME}; font-weight:700;">📁 ${escapeHtml(countLabel)}</span>
+                            <div class="image-container">
+                                <img src="${escapeHtml(previewImg)}" alt="${escapeHtml(ind)}"
+                                    onerror="this.src='https://via.placeholder.com/400x200?text=Preview+Coming+Soon'">
+                            </div>
+                        </div>
+                        <div class="portfolio-info">
+                            <h3>${escapeHtml(ind)}</h3>
+                            <div class="desc-container" data-fulltext="${escapeHtml(titlesList)}">
+                                <p class="description">Includes: ${escapeHtml(titlesList)}</p>
+                            </div>
+                            <div class="open-btn" style="background:${THEME}">Open Folder (${items.length}) →</div>
+                        </div>
+                    </div>`;
+            }).join('');
+
+            g.innerHTML = html;
+        }
+
+        function renderFolderItems(industry, items) {
+            const g = document.getElementById('portfolio-grid');
+
+            if (!items.length) {
+                g.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:100px;">No projects found in this folder.</div>';
+                return;
+            }
+
+            const isSheetGroup = isGoogleSheet(industry);
+            const countLabel = items.length === 1 ? '1 Project' : `${items.length} Projects`;
+            const bannerTitle = isSheetGroup
+                ? `Google Sheets Collection (${items.length})`
+                : `📁 ${industry} (${countLabel})`;
+
+            const backBanner = `
+                <div class="folder-banner">
+                    <span class="folder-banner-title">${escapeHtml(bannerTitle)}</span>
+                    <button type="button" class="back-btn" onclick="closeIndustryFolder()">← Back to All</button>
+                </div>`;
+
+            const cards = items.map(p => {
+                const hasUrl = Boolean(p.dashboardUrl);
+                const safeTitle = escapeHtml(p.title);
+                const safeIndustry = escapeHtml(isSheetGroup ? 'Google sheet' : p.industry);
+                const safeDesc = escapeHtml(p.description || 'No description available.');
+                const fallbackImg = isSheetGroup
+                    ? 'images/excel.png'
+                    : 'https://via.placeholder.com/400x200?text=Preview+Coming+Soon';
+                const rawImg = p.imageUrl || fallbackImg;
+                const safeImg = escapeHtml(rawImg);
+                const headerClass = isIconImage(rawImg) ? 'card-header sheet-icon-header' : 'card-header';
+                const safeUrl = escapeHtml(p.dashboardUrl);
+
+                const titleHtml = hasUrl
+                    ? `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">${safeTitle}</a>`
+                    : safeTitle;
+
+                const cardClickAttr = hasUrl
+                    ? `data-url="${safeUrl}" onclick="window.open(this.dataset.url, '_blank', 'noopener,noreferrer')"`
+                    : `style="cursor:default;"`;
+
+                const btnText = isSheetGroup ? 'Open Sheet ↗' : 'View Dashboard →';
+                const btnHtml = hasUrl
+                    ? `<div class="open-btn" style="background:${THEME}">${btnText}</div>`
+                    : `<div class="open-btn disabled">Coming Soon</div>`;
+
+                return `
+                    <div class="portfolio-card" ${cardClickAttr}>
+                        <div class="${headerClass}">
+                            <span class="industry-badge" style="background-color:${THEME1}">${safeIndustry}</span>
+                            <div class="image-container">
+                                <img src="${safeImg}" alt="${safeTitle}"
+                                    onerror="this.src='${escapeHtml(fallbackImg)}'">
+                            </div>
+                        </div>
+                        <div class="portfolio-info">
+                            <h3>${titleHtml}</h3>
+                            <div class="desc-container" data-fulltext="${safeDesc}">
+                                <p class="description">${safeDesc}</p>
+                            </div>
+                            ${btnHtml}
+                        </div>
+                    </div>`;
+            }).join('');
+
+            g.innerHTML = backBanner + cards;
+        }
+
+        function refresh() {
+            buildFilters();
+            applyCurrentView();
+        }
+
+        loadDataFromSheet();
+    </script>
+</body>
+
+</html>
